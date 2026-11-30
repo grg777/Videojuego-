@@ -1,0 +1,1006 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pixel Zombie Apocalypse - Functional Edition</title>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background-color: #020202;
+            overflow: hidden;
+            font-family: 'Courier New', Courier, monospace;
+            cursor: crosshair;
+            user-select: none;
+        }
+        canvas {
+            display: block;
+            background-color: #0b0b0e;
+            image-rendering: pixelated;
+            image-rendering: crisp-edges;
+            width: 100%;
+            height: 100%;
+        }
+    </style>
+</head>
+<body>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+        ctx.imageSmoothingEnabled = false;
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            initMapEnvironment();
+        }
+        window.addEventListener('resize', resize);
+
+        let gameState = "START";
+        let score = 0;
+        let points = 0;
+        let wave = 1;
+        let zombiesRemainingInWave = 0;
+        let gameTime = 0;
+        let zombiesKilledTotal = 0;
+
+        let screenShakeFrames = 0;
+        let screenShakeIntensity = 0;
+        function triggerShake(intensity, frames) {
+            screenShakeIntensity = intensity;
+            screenShakeFrames = frames;
+        }
+
+        let selectedMap = "city";
+        let difficulty = "normal";
+        let mapConfig = {
+            city: { name: "Callejón Urbano", bg: "#111116", wall: "#22222d", particleColor: "rgba(200,200,200,0.15)" },
+            military: { name: "Base Militar", bg: "#0a1410", wall: "#152d20", particleColor: "rgba(100,220,150,0.15)" },
+            bunker: { name: "Búnker Subterráneo", bg: "#0b0b1e", wall: "#18183d", particleColor: "rgba(100,150,255,0.15)" }
+        };
+
+        let mapObstacles = [];
+        let ambientParticles = [];
+
+        function initMapEnvironment() {
+            mapObstacles = [];
+            ambientParticles = [];
+            let w = canvas.width;
+            let h = canvas.height;
+
+            for (let i = 0; i < 40; i++) {
+                ambientParticles.push({
+                    x: Math.random() * w,
+                    y: Math.random() * h,
+                    vx: (Math.random() - 0.5) * 0.5,
+                    vy: (Math.random() - 0.5) * 0.5,
+                    size: Math.random() * 2 + 1
+                });
+            }
+
+            if (selectedMap === "city") {
+                mapObstacles.push({ x: w * 0.3, y: h * 0.3, w: 80, h: 40, color: "#3a2e28" });
+                mapObstacles.push({ x: w * 0.7, y: h * 0.6, w: 90, h: 50, color: "#2e1c18" });
+            } else if (selectedMap === "military") {
+                mapObstacles.push({ x: w * 0.25, y: h * 0.4, w: 100, h: 35, color: "#3e4d28" });
+                mapObstacles.push({ x: w * 0.7, y: h * 0.3, w: 80, h: 80, color: "#1f3838" });
+            } else if (selectedMap === "bunker") {
+                mapObstacles.push({ x: w * 0.3, y: h * 0.25, w: 60, h: 70, color: "#1c2529" });
+                mapObstacles.push({ x: w * 0.7, y: h * 0.65, w: 70, h: 70, color: "#1c2529" });
+            }
+        }
+
+        let survivors = [
+            { id: "mason", name: "Mason (Ingeniero)", passive: "Construye barricadas [Tecla E]", color: "#3498db" },
+            { id: "elena", name: "Elena (Veterana)", passive: "+25% Daño de armas", color: "#e74c3c" },
+            { id: "jax", name: "Jax (Atleta)", passive: "+35% Velocidad de movimiento", color: "#2ecc71" }
+        ];
+        let selectedSurvivor = 0;
+
+        // Poderes tácticos totalmente funcionales
+        let availablePowers = [
+            { id: "dash", name: "Dash Táctico", key: "1", cooldown: 4000, lastUsed: 0, selected: true },
+            { id: "grenade", name: "Granada Casera", key: "2", cooldown: 6000, lastUsed: 0, selected: true },
+            { id: "stim", name: "Adrenalina", key: "3", cooldown: 10000, lastUsed: 0, selected: true },
+            { id: "turret", name: "Torreta Automática", key: "1", cooldown: 12000, lastUsed: 0, selected: false },
+            { id: "shield", name: "Escudo Térmico", key: "2", cooldown: 10000, lastUsed: 0, selected: false }
+        ];
+
+        let availableUltis = [
+            { id: "nuke", name: "BOMBARDEO ORBITAL", desc: "Elimina todos los zombies en pantalla" },
+            { id: "rage", name: "FURIA BERSERKER", desc: "Daño x2 y velocidad extrema por 10s" },
+            { id: "freeze", name: "PULSO CRIOGÉNICO", desc: "Congela a los zombies por 6s" }
+        ];
+        let selectedUltiIndex = 0;
+        let ultiCharge = 0;
+
+        let player = {
+            x: 0, y: 0, size: 16, speed: 3.2,
+            hp: 100, maxHp: 100, angle: 0,
+            weapon: "pistol", damage: 12, fireRate: 280, lastShot: 0
+        };
+
+        let keys = {};
+        let mouse = { x: 0, y: 0 };
+        let bullets = [];
+        let zombies = [];
+        let bloodParticles = [];
+        let floatingTexts = [];
+        let visualEffects = [];
+        let barricades = [];
+        let shopOptions = [];
+
+        window.addEventListener("keydown", (e) => {
+            keys[e.key.toLowerCase()] = true;
+            if (gameState === "PLAYING") {
+                if (e.key.toLowerCase() === 'e' && selectedSurvivor === 0) {
+                    let dist = 45;
+                    let bx = player.x + Math.cos(player.angle) * dist;
+                    let by = player.y + Math.sin(player.angle) * dist;
+                    if (bx > 50 && bx < canvas.width - 50 && by > 50 && by < canvas.height - 50) {
+                        barricades.push({ x: bx, y: by, hp: 120, maxHp: 120, width: 44, height: 18, angle: player.angle });
+                        triggerShake(2, 5);
+                    }
+                }
+
+                let activePowers = availablePowers.filter(p => p.selected);
+                if (e.key === '1' && activePowers[0]) activatePower(activePowers[0]);
+                if (e.key === '2' && activePowers[1]) activatePower(activePowers[1]);
+                if (e.key === '3' && activePowers[2]) activatePower(activePowers[2]);
+
+                if (e.code === 'Space' && ultiCharge >= 100) {
+                    activateUlti();
+                    ultiCharge = 0;
+                }
+            }
+        });
+
+        window.addEventListener("keyup", (e) => keys[e.key.toLowerCase()] = false);
+        window.addEventListener("mousemove", (e) => { mouse.x = e.clientX; mouse.y = e.clientY; });
+
+        window.addEventListener("mousedown", (e) => {
+            if (e.button === 0) {
+                if (gameState === "START") checkStartMenuClick(mouse.x, mouse.y);
+                else if (gameState === "CHAR_SELECT") checkCharSelectClick(mouse.x, mouse.y);
+                else if (gameState === "POWER_SELECT") checkPowerSelectClick(mouse.x, mouse.y);
+                else if (gameState === "MAP_SELECT") checkMapSelectClick(mouse.x, mouse.y);
+                else if (gameState === "GAMEOVER") checkGameOverClick(mouse.x, mouse.y);
+                else if (gameState === "PLAYING") shoot();
+                else if (gameState === "SHOP") checkShopClick(mouse.x, mouse.y);
+            }
+        });
+
+        function activatePower(power) {
+            let now = Date.now();
+            if (now - power.lastUsed < power.cooldown) return;
+            power.lastUsed = now;
+
+            visualEffects.push({ type: 'shockwave', x: player.x, y: player.y, r: 10, maxR: 80, color: '#3498db', life: 25 });
+            triggerShake(4, 10);
+
+            if (power.id === "dash") {
+                player.x += Math.cos(player.angle) * 110;
+                player.y += Math.sin(player.angle) * 110;
+                floatingTexts.push({ x: player.x, y: player.y - 20, text: "¡DASH!", color: "#3498db", life: 30 });
+            } else if (power.id === "grenade") {
+                zombies.forEach(z => {
+                    if (Math.hypot(z.x - player.x, z.y - player.y) < 220) {
+                        z.hp -= 80;
+                        floatingTexts.push({ x: z.x, y: z.y - 15, text: "-80", color: "#e74c3c", life: 30 });
+                        visualEffects.push({ type: 'explosion', x: z.x, y: z.y, r: 60, color: '#e74c3c', life: 20 });
+                    }
+                });
+            } else if (power.id === "stim") {
+                player.hp = Math.min(player.maxHp, player.hp + 50);
+                floatingTexts.push({ x: player.x, y: player.y - 20, text: "+50 HP (VELOX)", color: "#2ecc71", life: 35 });
+                let oldSpeed = player.speed;
+                player.speed *= 1.8;
+                setTimeout(() => { player.speed = oldSpeed; }, 6000);
+            } else if (power.id === "turret") {
+                // Simula daño automático en área alrededor del jugador durante 5s
+                let turretInterval = setInterval(() => {
+                    if (gameState !== "PLAYING") { clearInterval(turretInterval); return; }
+                    zombies.forEach(z => {
+                        if (Math.hypot(z.x - player.x, z.y - player.y) < 180) {
+                            z.hp -= 15;
+                            floatingTexts.push({ x: z.x, y: z.y - 10, text: "-15", color: "#f1c40f", life: 15 });
+                        }
+                    });
+                }, 500);
+                setTimeout(() => { clearInterval(turretInterval); }, 5000);
+                floatingTexts.push({ x: player.x, y: player.y - 20, text: "¡TORRETA ACTIVA!", color: "#f39c12", life: 40 });
+            } else if (power.id === "shield") {
+                player.hp = Math.min(player.maxHp, player.hp + 40);
+                visualEffects.push({ type: 'shockwave', x: player.x, y: player.y, r: 20, maxR: 130, color: '#f1c40f', life: 35 });
+                floatingTexts.push({ x: player.x, y: player.y - 20, text: "ESCUDO TÉRMICO", color: "#f1c40f", life: 35 });
+            }
+        }
+
+        function activateUlti() {
+            let activeUlti = availableUltis[selectedUltiIndex].id;
+            visualEffects.push({ type: 'shockwave', x: canvas.width/2, y: canvas.height/2, r: 20, maxR: Math.max(canvas.width, canvas.height), color: '#9b59b6', life: 50 });
+            triggerShake(12, 30);
+
+            if (activeUlti === "nuke") {
+                zombies.forEach(z => {
+                    score += 100; points += 20; zombiesKilledTotal++;
+                    floatingTexts.push({ x: z.x, y: z.y, text: "EXTINCIÓN", color: "#9b59b6", life: 40 });
+                });
+                zombies = [];
+                zombiesRemainingInWave = 0;
+                wave++;
+                if (wave % 5 === 0) openShop(); else startWave();
+            } else if (activeUlti === "rage") {
+                player.damage *= 2.5;
+                let oldSpeed = player.speed;
+                player.speed *= 1.4;
+                setTimeout(() => { player.damage /= 2.5; player.speed = oldSpeed; }, 10000);
+                floatingTexts.push({ x: player.x, y: player.y - 25, text: "¡FURIA BERSERKER!", color: "#e74c3c", life: 50 });
+            } else if (activeUlti === "freeze") {
+                zombies.forEach(z => {
+                    let oldSpeed = z.speed;
+                    z.speed = 0;
+                    setTimeout(() => { z.speed = oldSpeed; }, 6000);
+                    floatingTexts.push({ x: z.x, y: z.y, text: "CONGELADO", color: "#3498db", life: 30 });
+                });
+            }
+        }
+
+        function resetGame() {
+            resize();
+            player.x = canvas.width / 2;
+            player.y = canvas.height / 2;
+            player.hp = 100;
+            player.maxHp = 100;
+            player.weapon = "pistol";
+            
+            let baseDmg = 12;
+            if (selectedSurvivor === 1) baseDmg *= 1.25;
+            player.damage = baseDmg;
+
+            let baseSpeed = 3.2;
+            if (selectedSurvivor === 2) baseSpeed *= 1.35;
+            player.speed = baseSpeed;
+
+            player.fireRate = 280;
+            score = 0;
+            points = 0;
+            wave = 1;
+            gameTime = 0;
+            zombiesKilledTotal = 0;
+            ultiCharge = 0;
+            bullets = [];
+            zombies = [];
+            bloodParticles = [];
+            floatingTexts = [];
+            visualEffects = [];
+            barricades = [];
+            startWave();
+        }
+
+        function startWave() {
+            let mult = difficulty === "easy" ? 0.8 : (difficulty === "hard" ? 1.5 : 1);
+            zombiesRemainingInWave = Math.floor((4 + wave * 3) * mult);
+            let count = zombiesRemainingInWave;
+            let spawnInterval = setInterval(() => {
+                if (gameState !== "PLAYING") { clearInterval(spawnInterval); return; }
+                if (count > 0) { spawnZombie(); count--; } else { clearInterval(spawnInterval); }
+            }, difficulty === "hard" ? 400 : 600);
+        }
+
+        function spawnZombie() {
+            let x, y;
+            if (Math.random() < 0.5) {
+                x = Math.random() < 0.5 ? 40 : canvas.width - 40;
+                y = Math.random() * (canvas.height - 100) + 50;
+            } else {
+                x = Math.random() * (canvas.width - 100) + 50;
+                y = Math.random() < 0.5 ? 40 : canvas.height - 40;
+            }
+
+            let type = "normal";
+            let rand = Math.random();
+            if (wave >= 3 && rand < 0.35) type = "runner";
+            if (wave >= 5 && rand > 0.8) type = "tank";
+
+            let diffMult = difficulty === "hard" ? 1.3 : (difficulty === "easy" ? 0.8 : 1);
+            let zHp = 25 * diffMult, zSpeed = (1.3 + wave * 0.08) * diffMult, zSize = 18;
+            if (type === "runner") { zHp = 12 * diffMult; zSpeed = (2.6 + wave * 0.1) * diffMult; zSize = 14; }
+            else if (type === "tank") { zHp = 80 * diffMult; zSpeed = (0.7 + wave * 0.04) * diffMult; zSize = 28; }
+
+            zombies.push({ x, y, size: zSize, speed: zSpeed, hp: zHp, maxHp: zHp, type, animOffset: Math.random() * 100 });
+        }
+
+        function shoot() {
+            let now = Date.now();
+            if (now - player.lastShot < player.fireRate) return;
+            player.lastShot = now;
+
+            let angle = Math.atan2(mouse.y - player.y, mouse.x - player.x);
+
+            if (player.weapon === "pistol") {
+                bullets.push({ x: player.x, y: player.y, dx: Math.cos(angle) * 11, dy: Math.sin(angle) * 11, size: 4, damage: player.damage });
+                triggerShake(1, 3);
+            } else if (player.weapon === "shotgun") {
+                for (let i = -2; i <= 2; i++) {
+                    let spreadAngle = angle + (i * 0.12);
+                    bullets.push({ x: player.x, y: player.y, dx: Math.cos(spreadAngle) * 10, dy: Math.sin(spreadAngle) * 10, size: 3, damage: player.damage * 0.55 });
+                }
+                triggerShake(4, 6);
+            } else if (player.weapon === "rifle") {
+                bullets.push({ x: player.x, y: player.y, dx: Math.cos(angle) * 14, dy: Math.sin(angle) * 14, size: 4, damage: player.damage * 1.1 });
+                triggerShake(2, 4);
+            }
+        }
+
+        function update() {
+            if (gameState !== "PLAYING") return;
+            gameTime++;
+
+            if (screenShakeFrames > 0) screenShakeFrames--;
+
+            let dx = 0, dy = 0;
+            if (keys["w"] || keys["arrowup"]) dy -= 1;
+            if (keys["s"] || keys["arrowdown"]) dy += 1;
+            if (keys["a"] || keys["arrowleft"]) dx -= 1;
+            if (keys["d"] || keys["arrowright"]) dx += 1;
+
+            if (dx !== 0 && dy !== 0) { dx *= 0.7071; dy *= 0.7071; }
+
+            player.x += dx * player.speed;
+            player.y += dy * player.speed;
+
+            mapObstacles.forEach(obs => {
+                if (player.x > obs.x - 20 && player.x < obs.x + obs.w + 20 &&
+                    player.y > obs.y - 20 && player.y < obs.y + obs.h + 20) {
+                    player.x -= dx * player.speed;
+                    player.y -= dy * player.speed;
+                }
+            });
+
+            let margin = 45;
+            player.x = Math.max(margin, Math.min(canvas.width - margin, player.x));
+            player.y = Math.max(margin, Math.min(canvas.height - margin, player.y));
+
+            player.angle = Math.atan2(mouse.y - player.y, mouse.x - player.x);
+
+            ambientParticles.forEach(p => {
+                p.x += p.vx; p.y += p.vy;
+                if (p.x < 0) p.x = canvas.width; if (p.x > canvas.width) p.x = 0;
+                if (p.y < 0) p.y = canvas.height; if (p.y > canvas.height) p.y = 0;
+            });
+
+            for (let i = bullets.length - 1; i >= 0; i--) {
+                let b = bullets[i];
+                b.x += b.dx; b.y += b.dy;
+
+                if (b.x < margin || b.x > canvas.width - margin || b.y < margin || b.y > canvas.height - margin) {
+                    bullets.splice(i, 1); continue;
+                }
+
+                let hitObs = false;
+                mapObstacles.forEach(obs => {
+                    if (b.x > obs.x && b.x < obs.x + obs.w && b.y > obs.y && b.y < obs.y + obs.h) hitObs = true;
+                });
+                if (hitObs) { bullets.splice(i, 1); continue; }
+
+                for (let j = zombies.length - 1; j >= 0; j--) {
+                    let z = zombies[j];
+                    if (Math.hypot(b.x - z.x, b.y - z.y) < z.size/2 + b.size) {
+                        let dealtDmg = Math.round(b.damage);
+                        z.hp -= dealtDmg;
+                        floatingTexts.push({ x: z.x, y: z.y - 10, text: `-${dealtDmg}`, color: "#f1c40f", life: 25 });
+                        for(let p=0; p<2; p++) bloodParticles.push({x: z.x, y: z.y, dx: (Math.random()-0.5)*3, dy: (Math.random()-0.5)*3, life: 20});
+                        bullets.splice(i, 1);
+
+                        if (z.hp <= 0) {
+                            zombies.splice(j, 1);
+                            score += 100; points += 20; zombiesKilledTotal++;
+                            ultiCharge = Math.min(100, ultiCharge + 8);
+                            zombiesRemainingInWave--;
+                            if (zombiesRemainingInWave <= 0 && zombies.length === 0) {
+                                wave++;
+                                if (wave % 5 === 0) openShop(); else startWave();
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+
+            for (let z of zombies) {
+                let blocked = false;
+                for (let b of barricades) {
+                    if (Math.abs(z.x - b.x) < 25 && Math.abs(z.y - b.y) < 25) {
+                        blocked = true;
+                        b.hp -= 0.4;
+                        if (b.hp <= 0) barricades = barricades.filter(bar => bar !== b);
+                        break;
+                    }
+                }
+
+                if (!blocked) {
+                    let angle = Math.atan2(player.y - z.y, player.x - z.x);
+                    z.x += Math.cos(angle) * z.speed;
+                    z.y += Math.sin(angle) * z.speed;
+                }
+
+                if (Math.hypot(player.x - z.x, player.y - z.y) < player.size/2 + z.size/2 - 4) {
+                    let dmgMult = difficulty === "easy" ? 0.4 : (difficulty === "hard" ? 0.9 : 0.6);
+                    player.hp -= dmgMult;
+                    triggerShake(2, 4);
+                    if (player.hp <= 0) gameState = "GAMEOVER";
+                }
+            }
+
+            for (let i = floatingTexts.length - 1; i >= 0; i--) {
+                let ft = floatingTexts[i];
+                ft.y -= 0.8; ft.life--;
+                if (ft.life <= 0) floatingTexts.splice(i, 1);
+            }
+
+            for (let i = visualEffects.length - 1; i >= 0; i--) {
+                let ef = visualEffects[i];
+                if (ef.type === 'shockwave') ef.r += (ef.maxR - ef.r) * 0.18;
+                ef.life--;
+                if (ef.life <= 0) visualEffects.splice(i, 1);
+            }
+
+            for (let i = bloodParticles.length - 1; i >= 0; i--) {
+                let bp = bloodParticles[i];
+                bp.x += bp.dx; bp.y += bp.dy; bp.life--;
+                if (bp.life <= 0) bloodParticles.splice(i, 1);
+            }
+        }
+
+        function checkStartMenuClick(x, y) {
+            let cx = canvas.width / 2, cy = canvas.height / 2;
+            if (x >= cx - 130 && x <= cx + 130 && y >= cy - 25 && y <= cy + 25) { resetGame(); gameState = "PLAYING"; }
+            if (x >= cx - 130 && x <= cx + 130 && y >= cy + 40 && y <= cy + 90) gameState = "CHAR_SELECT";
+            if (x >= cx - 130 && x <= cx + 130 && y >= cy + 105 && y <= cy + 155) gameState = "POWER_SELECT";
+            if (x >= cx - 130 && x <= cx + 130 && y >= cy + 170 && y <= cy + 220) gameState = "MAP_SELECT";
+        }
+
+        function checkCharSelectClick(x, y) {
+            let startY = canvas.height / 2 - 100;
+            survivors.forEach((s, idx) => {
+                if (x >= canvas.width/2 - 200 && x <= canvas.width/2 + 200 && y >= startY + idx * 75 && y <= startY + idx * 75 + 60) selectedSurvivor = idx;
+            });
+            if (x >= canvas.width/2 - 100 && x <= canvas.width/2 + 100 && y >= canvas.height/2 + 145 && y <= canvas.height/2 + 195) gameState = "START";
+        }
+
+        function checkPowerSelectClick(x, y) {
+            let startY = canvas.height / 2 - 145;
+            availablePowers.forEach((p, idx) => {
+                if (x >= canvas.width/2 - 250 && x <= canvas.width/2 + 250 && y >= startY + idx * 50 && y <= startY + idx * 50 + 40) {
+                    let activeCount = availablePowers.filter(pow => pow.selected).length;
+                    if (p.selected) p.selected = false;
+                    else if (activeCount < 3) p.selected = true;
+                }
+            });
+            let ultiStartY = canvas.height / 2 + 75;
+            availableUltis.forEach((u, idx) => {
+                if (x >= canvas.width/2 - 250 && x <= canvas.width/2 + 250 && y >= ultiStartY + idx * 42 && y <= ultiStartY + idx * 42 + 36) selectedUltiIndex = idx;
+            });
+            if (x >= canvas.width/2 - 100 && x <= canvas.width/2 + 100 && y >= canvas.height/2 + 200 && y <= canvas.height/2 + 245) gameState = "START";
+        }
+
+        function checkMapSelectClick(x, y) {
+            let cx = canvas.width / 2, cy = canvas.height / 2;
+            if (x >= cx - 260 && x <= cx - 90 && y >= cy - 60 && y <= cy - 10) { selectedMap = "city"; initMapEnvironment(); }
+            if (x >= cx - 80 && x <= cx + 80 && y >= cy - 60 && y <= cy - 10) { selectedMap = "military"; initMapEnvironment(); }
+            if (x >= cx + 90 && x <= cx + 260 && y >= cy - 60 && y <= cy - 10) { selectedMap = "bunker"; initMapEnvironment(); }
+
+            if (x >= cx - 210 && x <= cx - 80 && y >= cy + 45 && y <= cy + 90) difficulty = "easy";
+            if (x >= cx - 65 && x <= cx + 65 && y >= cy + 45 && y <= cy + 90) difficulty = "normal";
+            if (x >= cx + 80 && x <= cx + 210 && y >= cy + 45 && y <= cy + 90) difficulty = "hard";
+
+            if (x >= cx - 100 && x <= cx + 100 && y >= cy + 125 && y <= cy + 175) gameState = "START";
+        }
+
+        function checkGameOverClick(x, y) {
+            if (x >= canvas.width/2 - 120 && x <= canvas.width/2 + 120 && y >= canvas.height/2 + 100 && y <= canvas.height/2 + 150) gameState = "START";
+        }
+
+        function openShop() {
+            gameState = "SHOP";
+            shopOptions = [
+                { id: "heal", name: "Reparar Salud Completa", cost: 90, action: () => { player.hp = player.maxHp; } },
+                { id: "damage", name: "Mejorar Daño (+10)", cost: 130, action: () => { player.damage += 10; } },
+                { id: "speed", name: "Mejorar Velocidad", cost: 160, action: () => { player.speed += 0.4; } },
+                { id: "shotgun", name: "Desbloquear Escopeta", cost: 250, action: () => { player.weapon = "shotgun"; player.fireRate = 450; } },
+                { id: "rifle", name: "Desbloquear Rifle", cost: 450, action: () => { player.weapon = "rifle"; player.fireRate = 130; } }
+            ];
+        }
+
+        function checkShopClick(x, y) {
+            let startX = canvas.width / 2 - 160, startY = canvas.height / 2 - 140;
+            shopOptions.forEach((opt, index) => {
+                let boxY = startY + index * 55;
+                if (x >= startX && x <= startX + 320 && y >= boxY && y <= boxY + 45 && points >= opt.cost) {
+                    points -= opt.cost; opt.action();
+                }
+            });
+            if (x >= canvas.width/2 - 110 && x <= canvas.width/2 + 110 && y >= startY + shopOptions.length * 55 + 15 && y <= startY + shopOptions.length * 55 + 55) {
+                gameState = "PLAYING"; startWave();
+            }
+        }
+
+        function drawPixelRect(x, y, w, h, color) {
+            ctx.fillStyle = color;
+            ctx.fillRect(Math.floor(x), Math.floor(y), w, h);
+        }
+
+        function drawPixelZombie(z) {
+            ctx.save();
+            ctx.translate(z.x, z.y);
+            let angleToPlayer = Math.atan2(player.y - z.y, player.x - z.x);
+            ctx.rotate(angleToPlayer);
+            let bob = Math.sin(gameTime * 0.1 + z.animOffset) * 1;
+
+            if (z.type === "normal") {
+                drawPixelRect(-7, -8 + bob, 14, 16, "#3b5323"); 
+                drawPixelRect(4, -10 + bob, 8, 4, "#556b2f");
+                drawPixelRect(4, 6 + bob, 8, 4, "#556b2f");
+                drawPixelRect(-5, -12 + bob, 10, 10, "#6b8e23");
+                drawPixelRect(-3, -9 + bob, 2, 2, "#ff0000");
+                drawPixelRect(1, -9 + bob, 2, 2, "#ff0000");
+            } else if (z.type === "runner") {
+                drawPixelRect(-6, -6 + bob, 12, 12, "#512e5f");
+                drawPixelRect(2, -8 + bob, 6, 3, "#7d3c98");
+                drawPixelRect(2, 5 + bob, 6, 3, "#7d3c98");
+                drawPixelRect(-4, -10 + bob, 8, 8, "#8e44ad");
+                drawPixelRect(-2, -7 + bob, 2, 2, "#f1c40f");
+            } else if (z.type === "tank") {
+                drawPixelRect(-12, -12 + bob, 24, 24, "#78281f");
+                drawPixelRect(-14, -8 + bob, 28, 16, "#922b21");
+                drawPixelRect(-6, -15 + bob, 12, 10, "#b03a2e");
+                drawPixelRect(-3, -11 + bob, 2, 2, "#f39c12");
+                drawPixelRect(1, -11 + bob, 2, 2, "#f39c12");
+            }
+            ctx.restore();
+        }
+
+        function drawPlayer() {
+            ctx.save();
+            ctx.translate(player.x, player.y);
+            ctx.rotate(player.angle);
+            let charColor = survivors[selectedSurvivor].color;
+            drawPixelRect(-8, -8, 16, 16, charColor);
+            drawPixelRect(-6, -6, 12, 12, "#111");
+            drawPixelRect(-5, -11, 10, 8, "#f5b041");
+            drawPixelRect(-6, -13, 12, 5, "#27ae60");
+
+            if (player.weapon === "pistol") {
+                drawPixelRect(4, 3, 6, 3, "#bdc3c7");
+                drawPixelRect(2, 4, 3, 2, "#7f8c8d");
+            } else if (player.weapon === "shotgun") {
+                drawPixelRect(2, 2, 12, 4, "#5d4037");
+                drawPixelRect(10, 3, 4, 3, "#37474f");
+                drawPixelRect(1, 4, 3, 3, "#212121");
+            } else if (player.weapon === "rifle") {
+                drawPixelRect(1, 2, 16, 3, "#263238");
+                drawPixelRect(6, 5, 3, 4, "#37474f");
+                drawPixelRect(14, 2, 3, 3, "#b0bec5");
+                drawPixelRect(-2, 3, 4, 3, "#4e342e");
+            }
+            ctx.restore();
+        }
+
+        function render() {
+            let currentMap = mapConfig[selectedMap];
+            canvas.style.backgroundColor = currentMap.bg;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            ctx.save();
+            if (screenShakeFrames > 0) {
+                let offsetX = (Math.random() - 0.5) * screenShakeIntensity * 2;
+                let offsetY = (Math.random() - 0.5) * screenShakeIntensity * 2;
+                ctx.translate(offsetX, offsetY);
+            }
+
+            let wallThick = 35;
+            ctx.fillStyle = currentMap.wall;
+            ctx.fillRect(0, 0, canvas.width, wallThick);
+            ctx.fillRect(0, canvas.height - wallThick, canvas.width, wallThick);
+            ctx.fillRect(0, 0, wallThick, canvas.height);
+            ctx.fillRect(canvas.width - wallThick, 0, wallThick, canvas.height);
+
+            mapObstacles.forEach(obs => {
+                ctx.fillStyle = obs.color;
+                ctx.fillRect(obs.x, obs.y, obs.w, obs.h);
+                ctx.strokeStyle = "#0d0d0d";
+                ctx.lineWidth = 3;
+                ctx.strokeRect(obs.x, obs.y, obs.w, obs.h);
+            });
+
+            ctx.fillStyle = currentMap.particleColor;
+            ambientParticles.forEach(p => { ctx.fillRect(p.x, p.y, p.size, p.size); });
+
+            for (let b of barricades) {
+                ctx.save();
+                ctx.translate(b.x, b.y);
+                ctx.rotate(b.angle);
+                drawPixelRect(-b.width/2, -b.height/2, b.width, b.height, "#8b4513");
+                ctx.strokeStyle = "#d35400";
+                ctx.strokeRect(-b.width/2, -b.height/2, b.width, b.height);
+                ctx.restore();
+            }
+
+            for (let bp of bloodParticles) drawPixelRect(bp.x, bp.y, 3, 3, "#641e16");
+
+            visualEffects.forEach(ef => {
+                ctx.beginPath();
+                ctx.arc(ef.x, ef.y, ef.r, 0, Math.PI * 2);
+                ctx.strokeStyle = ef.color;
+                ctx.lineWidth = 3;
+                ctx.stroke();
+            });
+
+            for (let z of zombies) drawPixelZombie(z);
+            if (gameState === "PLAYING" || gameState === "SHOP") drawPlayer();
+            for (let b of bullets) drawPixelRect(b.x - 2, b.y - 2, b.size, b.size, "#f1c40f");
+
+            floatingTexts.forEach(ft => {
+                ctx.fillStyle = ft.color;
+                ctx.font = "bold 13px 'Courier New'";
+                ctx.fillText(ft.text, ft.x, ft.y);
+            });
+
+            if (gameState === "PLAYING" || gameState === "SHOP") {
+                let grad = ctx.createRadialGradient(player.x, player.y, 30, player.x, player.y, 320);
+                grad.addColorStop(0, "rgba(0,0,0,0)");
+                grad.addColorStop(1, "rgba(0,0,0,0.82)");
+                ctx.fillStyle = grad;
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+            }
+
+            ctx.restore();
+
+            // ---------------- HUD EN GAMEPLAY ----------------
+            if (gameState === "PLAYING" || gameState === "SHOP") {
+                ctx.fillStyle = "rgba(0, 0, 0, 0.75)";
+                ctx.fillRect(15, 15, 290, 115);
+                ctx.strokeStyle = "#3498db";
+                ctx.lineWidth = 2;
+                ctx.strokeRect(15, 15, 290, 115);
+
+                ctx.fillStyle = "#fff";
+                ctx.font = "bold 14px 'Courier New'";
+                ctx.fillText(`MAPA: ${currentMap.name.toUpperCase()}`, 25, 38);
+                ctx.fillText(`OLEADA: ${wave} | PUNTOS: ${score}`, 25, 62);
+                ctx.fillText(`EFECTIVO ($): ${points}`, 25, 86);
+                ctx.fillStyle = "#f1c40f";
+                ctx.fillText(`ARMA: ${player.weapon.toUpperCase()}`, 25, 110);
+
+                if (selectedSurvivor === 0) {
+                    ctx.fillStyle = "#2ecc71";
+                    ctx.font = "12px 'Courier New'";
+                    ctx.fillText(`[E] Colocar Barricada frente a ti`, 25, 148);
+                }
+
+                // HUD DE HABILIDADES TÁCTICAS (Esquina Inferior Izquierda)
+                let activePowers = availablePowers.filter(p => p.selected);
+                let startX = 20, startY = canvas.height - 80;
+                
+                activePowers.forEach((pow, idx) => {
+                    let boxX = startX + idx * 75, boxY = startY;
+                    let now = Date.now();
+                    let cdRemaining = Math.max(0, pow.cooldown - (now - pow.lastUsed));
+                    let ready = cdRemaining === 0;
+
+                    ctx.fillStyle = "rgba(20, 20, 25, 0.9)";
+                    ctx.fillRect(boxX, boxY, 65, 65);
+                    ctx.strokeStyle = ready ? "#2ecc71" : "#e74c3c";
+                    ctx.lineWidth = 2;
+                    ctx.strokeRect(boxX, boxY, 65, 65);
+
+                    ctx.fillStyle = "#fff";
+                    ctx.font = "bold 12px 'Courier New'";
+                    ctx.fillText(`[${pow.key}]`, boxX + 6, boxY + 20);
+
+                    if (!ready) {
+                        ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
+                        ctx.fillRect(boxX, boxY, 65, 65);
+                        ctx.fillStyle = "#f1c40f";
+                        ctx.font = "bold 12px 'Courier New'";
+                        ctx.fillText(`${(cdRemaining/1000).toFixed(1)}s`, boxX + 12, boxY + 38);
+                    } else {
+                        ctx.fillStyle = "#2ecc71";
+                        ctx.font = "10px 'Courier New'";
+                        ctx.fillText("LISTO", boxX + 16, boxY + 38);
+                    }
+                    ctx.fillStyle = "#aaa";
+                    ctx.font = "9px 'Courier New'";
+                    ctx.fillText(pow.name.substring(0, 8), boxX + 5, boxY + 54);
+                });
+
+                // HUD DE LA ULTI (ESTILO DIFERENCIADO Y VISTOSO - Esquina Inferior Derecha)
+                let ultiW = 260, ultiH = 75;
+                let ultiX = canvas.width - ultiW - 20, ultiY = canvas.height - 95;
+
+                ctx.fillStyle = "rgba(30, 10, 40, 0.95)";
+                ctx.fillRect(ultiX, ultiY, ultiW, ultiH);
+                ctx.strokeStyle = ultiCharge >= 100 ? "#f1c40f" : "#9b59b6";
+                ctx.lineWidth = ultiCharge >= 100 ? 3 : 2;
+                ctx.strokeRect(ultiX, ultiY, ultiW, ultiH);
+
+                ctx.fillStyle = "#331a40";
+                ctx.fillRect(ultiX + 12, ultiY + 42, ultiW - 24, 20);
+                ctx.fillStyle = ultiCharge >= 100 ? "#f39c12" : "#9b59b6";
+                ctx.fillRect(ultiX + 12, ultiY + 42, (ultiCharge / 100) * (ultiW - 24), 20);
+                ctx.strokeStyle = "#fff";
+                ctx.strokeRect(ultiX + 12, ultiY + 42, ultiW - 24, 20);
+
+                ctx.fillStyle = "#fff";
+                ctx.font = "bold 12px 'Courier New'";
+                ctx.fillText(`⚡ ULTI [SPACE]: ${availableUltis[selectedUltiIndex].name}`, ultiX + 12, ultiY + 24);
+                
+                if (ultiCharge >= 100) {
+                    ctx.fillStyle = "#f1c40f";
+                    ctx.font = "bold 11px 'Courier New'";
+                    ctx.fillText("¡¡¡ LISTA PARA ACTIVAR !!!", ultiX + 55, ultiY + 57);
+                } else {
+                    ctx.fillStyle = "#ddd";
+                    ctx.font = "11px 'Courier New'";
+                    ctx.fillText(`Carga: ${Math.round(ultiCharge)}%`, ultiX + 90, ultiY + 57);
+                }
+
+                // Barra de Vida
+                ctx.fillStyle = "rgba(0, 0, 0, 0.75)";
+                ctx.fillRect(canvas.width - 225, 15, 210, 45);
+                ctx.strokeStyle = "#e74c3c";
+                ctx.strokeRect(canvas.width - 225, 15, 210, 45);
+                ctx.fillStyle = "#333";
+                ctx.fillRect(canvas.width - 215, 35, 190, 18);
+                ctx.fillStyle = "#e74c3c";
+                ctx.fillRect(canvas.width - 215, 35, (player.hp / player.maxHp) * 190, 18);
+                ctx.fillStyle = "#fff";
+                ctx.font = "bold 12px 'Courier New'";
+                ctx.fillText(`SALUD: ${Math.max(0, Math.round(player.hp))}%`, canvas.width - 215, 28);
+            }
+
+            // Menús de Inicio, Selección y Tienda
+            if (gameState === "START") {
+                ctx.fillStyle = "rgba(10, 10, 12, 0.95)";
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = "#e74c3c";
+                ctx.font = "bold 44px 'Courier New'";
+                ctx.textAlign = "center";
+                ctx.fillText("PIXEL ZOMBIE APOCALYPSE", canvas.width / 2, canvas.height / 2 - 130);
+                
+                let cx = canvas.width / 2, cy = canvas.height / 2;
+                let drawMenuBtn = (text, yOffset) => {
+                    let bx = cx - 140, by = cy + yOffset, bw = 280, bh = 50;
+                    let hovering = mouse.x >= bx && mouse.x <= bx + bw && mouse.y >= by && mouse.y <= by + bh;
+                    ctx.fillStyle = hovering ? "#27ae60" : "#1a5232";
+                    ctx.fillRect(bx, by, bw, bh);
+                    ctx.strokeStyle = "#2ecc71";
+                    ctx.strokeRect(bx, by, bw, bh);
+                    ctx.fillStyle = "#fff";
+                    ctx.font = "bold 16px 'Courier New'";
+                    ctx.fillText(text, cx, by + 31);
+                };
+                drawMenuBtn("EMPEZAR A JUGAR", -30);
+                drawMenuBtn("SUPERVIVIENTES", 35);
+                drawMenuBtn("HABILIDADES & ULTI", 100);
+                drawMenuBtn("MAPAS & DIFICULTAD", 165);
+                ctx.textAlign = "left";
+            }
+
+            if (gameState === "CHAR_SELECT") {
+                ctx.fillStyle = "rgba(12, 12, 16, 0.96)";
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = "#3498db";
+                ctx.font = "bold 32px 'Courier New'";
+                ctx.textAlign = "center";
+                ctx.fillText("ELIGE TU SUPERVIVIENTE", canvas.width / 2, canvas.height / 2 - 170);
+
+                let startY = canvas.height / 2 - 110;
+                survivors.forEach((s, idx) => {
+                    let boxY = startY + idx * 75, selected = selectedSurvivor === idx;
+                    ctx.fillStyle = selected ? "#1f456e" : "#181818";
+                    ctx.fillRect(canvas.width/2 - 220, boxY, 440, 60);
+                    ctx.strokeStyle = selected ? "#3498db" : "#333";
+                    ctx.strokeRect(canvas.width/2 - 220, boxY, 440, 60);
+                    ctx.fillStyle = "#fff";
+                    ctx.font = "bold 16px 'Courier New'";
+                    ctx.textAlign = "left";
+                    ctx.fillText(s.name, canvas.width/2 - 200, boxY + 24);
+                    ctx.font = "13px 'Courier New'";
+                    ctx.fillStyle = "#bbb";
+                    ctx.fillText(`Pasiva: ${s.passive}`, canvas.width/2 - 200, boxY + 45);
+                });
+                ctx.fillStyle = "#c0392b";
+                ctx.fillRect(canvas.width/2 - 110, canvas.height/2 + 150, 220, 48);
+                ctx.fillStyle = "#fff";
+                ctx.font = "bold 16px 'Courier New'";
+                ctx.textAlign = "center";
+                ctx.fillText("VOLVER", canvas.width/2, canvas.height/2 + 180);
+                ctx.textAlign = "left";
+            }
+
+            if (gameState === "POWER_SELECT") {
+                ctx.fillStyle = "rgba(12, 12, 16, 0.96)";
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = "#9b59b6";
+                ctx.font = "bold 28px 'Courier New'";
+                ctx.textAlign = "center";
+                ctx.fillText("PODERES ACTIVOS (Elige hasta 3)", canvas.width / 2, canvas.height / 2 - 190);
+
+                let startY = canvas.height / 2 - 145;
+                availablePowers.forEach((p, idx) => {
+                    let boxY = startY + idx * 50;
+                    ctx.fillStyle = p.selected ? "#512e5f" : "#181818";
+                    ctx.fillRect(canvas.width/2 - 250, boxY, 500, 42);
+                    ctx.strokeStyle = p.selected ? "#9b59b6" : "#333";
+                    ctx.strokeRect(canvas.width/2 - 250, boxY, 500, 42);
+                    ctx.fillStyle = "#fff";
+                    ctx.font = "14px 'Courier New'";
+                    ctx.textAlign = "left";
+                    ctx.fillText(`${p.name} - Tecla [${p.key}]`, canvas.width/2 - 235, boxY + 26);
+                });
+
+                ctx.fillStyle = "#f39c12";
+                ctx.font = "bold 20px 'Courier New'";
+                ctx.textAlign = "center";
+                ctx.fillText("HABILIDAD DEFINITIVA (ULTI)", canvas.width / 2, canvas.height / 2 + 55);
+
+                let ultiStartY = canvas.height / 2 + 75;
+                availableUltis.forEach((u, idx) => {
+                    let boxY = ultiStartY + idx * 42, selected = selectedUltiIndex === idx;
+                    ctx.fillStyle = selected ? "#7e5109" : "#181818";
+                    ctx.fillRect(canvas.width/2 - 250, boxY, 500, 36);
+                    ctx.strokeStyle = selected ? "#f39c12" : "#333";
+                    ctx.strokeRect(canvas.width/2 - 250, boxY, 500, 36);
+                    ctx.fillStyle = "#fff";
+                    ctx.font = "13px 'Courier New'";
+                    ctx.textAlign = "left";
+                    ctx.fillText(`${u.name}: ${u.desc}`, canvas.width/2 - 235, boxY + 23);
+                });
+
+                ctx.fillStyle = "#c0392b";
+                ctx.fillRect(canvas.width/2 - 110, canvas.height/2 + 215, 220, 42);
+                ctx.fillStyle = "#fff";
+                ctx.font = "bold 15px 'Courier New'";
+                ctx.textAlign = "center";
+                ctx.fillText("VOLVER", canvas.width/2, canvas.height/2 + 241);
+                ctx.textAlign = "left";
+            }
+
+            if (gameState === "MAP_SELECT") {
+                ctx.fillStyle = "rgba(12, 12, 16, 0.96)";
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                let cx = canvas.width / 2, cy = canvas.height / 2;
+                ctx.fillStyle = "#27ae60";
+                ctx.font = "bold 30px 'Courier New'";
+                ctx.textAlign = "center";
+                ctx.fillText("SELECCIONA ESCENARIO Y DIFICULTAD", cx, cy - 140);
+
+                let maps = [{ id: "city", name: "Callejón Urbano" }, { id: "military", name: "Base Militar" }, { id: "bunker", name: "Búnker" }];
+                maps.forEach((m, idx) => {
+                    let bx = cx - 270 + idx * 185, selected = selectedMap === m.id;
+                    ctx.fillStyle = selected ? "#1e8449" : "#181818";
+                    ctx.fillRect(bx, cy - 80, 170, 55);
+                    ctx.strokeStyle = selected ? "#2ecc71" : "#333";
+                    ctx.strokeRect(bx, cy - 80, 170, 55);
+                    ctx.fillStyle = "#fff";
+                    ctx.font = "bold 15px 'Courier New'";
+                    ctx.fillText(m.name, bx + 85, cy - 47);
+                });
+
+                let diffs = [{ id: "easy", name: "Fácil" }, { id: "normal", name: "Normal" }, { id: "hard", name: "Difícil" }];
+                diffs.forEach((d, idx) => {
+                    let bx = cx - 210 + idx * 145, selected = difficulty === d.id;
+                    ctx.fillStyle = selected ? "#922b21" : "#181818";
+                    ctx.fillRect(bx, cy + 25, 130, 48);
+                    ctx.strokeStyle = selected ? "#e74c3c" : "#333";
+                    ctx.strokeRect(bx, cy + 25, 130, 48);
+                    ctx.fillStyle = "#fff";
+                    ctx.font = "bold 15px 'Courier New'";
+                    ctx.fillText(d.name, bx + 65, cy + 54);
+                });
+
+                ctx.fillStyle = "#34495e";
+                ctx.fillRect(cx - 110, cy + 115, 220, 45);
+                ctx.fillStyle = "#fff";
+                ctx.font = "bold 15px 'Courier New'";
+                ctx.fillText("VOLVER", cx, cy + 143);
+                ctx.textAlign = "left";
+            }
+
+            if (gameState === "SHOP") {
+                ctx.fillStyle = "rgba(10, 10, 10, 0.92)";
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = "#f1c40f";
+                ctx.font = "bold 28px 'Courier New'";
+                ctx.textAlign = "center";
+                ctx.fillText("TIENDA DE ABASTECIMIENTO", canvas.width / 2, canvas.height / 2 - 170);
+
+                let startX = canvas.width / 2 - 160, startY = canvas.height / 2 - 130;
+                shopOptions.forEach((opt, index) => {
+                    let boxY = startY + index * 55;
+                    ctx.fillStyle = "#1e1e1e";
+                    ctx.fillRect(startX, boxY, 320, 45);
+                    ctx.strokeStyle = points >= opt.cost ? "#27ae60" : "#c0392b";
+                    ctx.strokeRect(startX, boxY, 320, 45);
+                    ctx.fillStyle = "#fff";
+                    ctx.font = "14px 'Courier New'";
+                    ctx.textAlign = "left";
+                    ctx.fillText(opt.name, startX + 12, boxY + 28);
+                    ctx.textAlign = "right";
+                    ctx.fillText(`$${opt.cost}`, startX + 308, boxY + 28);
+                });
+
+                let btnX = canvas.width / 2 - 110, btnY = startY + shopOptions.length * 55 + 15;
+                ctx.fillStyle = "#27ae60";
+                ctx.fillRect(btnX, btnY, 220, 42);
+                ctx.fillStyle = "#fff";
+                ctx.font = "bold 16px 'Courier New'";
+                ctx.textAlign = "center";
+                ctx.fillText("COMENZAR OLEADA", canvas.width / 2, btnY + 27);
+                ctx.textAlign = "left";
+            }
+
+            if (gameState === "GAMEOVER") {
+                ctx.fillStyle = "rgba(15, 0, 0, 0.95)";
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = "#c0392b";
+                ctx.font = "bold 46px 'Courier New'";
+                ctx.textAlign = "center";
+                ctx.fillText("HAS SIDO DEVORADO", canvas.width / 2, canvas.height / 2 - 140);
+
+                let panelW = 360, panelH = 140, panelX = canvas.width / 2 - panelW / 2, panelY = canvas.height / 2 - 80;
+                ctx.fillStyle = "#161616";
+                ctx.fillRect(panelX, panelY, panelW, panelH);
+                ctx.strokeStyle = "#c0392b";
+                ctx.strokeRect(panelX, panelY, panelW, panelH);
+
+                ctx.fillStyle = "#fff";
+                ctx.font = "15px 'Courier New'";
+                ctx.textAlign = "left";
+                ctx.fillText(`• Oleada alcanzada:`, panelX + 20, panelY + 35);
+                ctx.textAlign = "right";
+                ctx.fillText(`${wave}`, panelX + panelW - 20, panelY + 35);
+
+                ctx.textAlign = "left";
+                ctx.fillText(`• Zombies abatidos:`, panelX + 20, panelY + 70);
+                ctx.textAlign = "right";
+                ctx.fillText(`${zombiesKilledTotal}`, panelX + panelW - 20, panelY + 70);
+
+                ctx.textAlign = "left";
+                ctx.fillText(`• Puntuación total:`, panelX + 20, panelY + 105);
+                ctx.textAlign = "right";
+                ctx.fillStyle = "#f1c40f";
+                ctx.fillText(`${score}`, panelX + panelW - 20, panelY + 105);
+
+                let btnX = canvas.width / 2 - 120, btnY = canvas.height / 2 + 100;
+                ctx.fillStyle = "#962d22";
+                ctx.fillRect(btnX, btnY, 240, 50);
+                ctx.strokeStyle = "#e74c3c";
+                ctx.strokeRect(btnX, btnY, 240, 50);
+                ctx.fillStyle = "#fff";
+                ctx.font = "bold 17px 'Courier New'";
+                ctx.textAlign = "center";
+                ctx.fillText("MENÚ PRINCIPAL", canvas.width / 2, btnY + 31);
+                ctx.textAlign = "left";
+            }
+        }
+
+        function gameLoop() {
+            update();
+            render();
+            requestAnimationFrame(gameLoop);
+        }
+
+        resize();
+        gameLoop();
+    </script>
+</body>
+</html>
